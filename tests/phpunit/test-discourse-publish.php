@@ -63,58 +63,161 @@ class DiscoursePublishTest extends UnitTest {
 		$this->publish->setup_options( self::$plugin_options + array( 'headless-publishing' => 1 ) );
 		$original_server = $wp_rest_server;
 		$original_user   = get_current_user_id();
-		$wp_rest_server  = null;
-		rest_get_server();
-		$this->publish->register_deployment_routes();
+		try {
+			$wp_rest_server = null;
+			rest_get_server();
+			$this->publish->register_deployment_routes();
+			$post_id = wp_insert_post( self::$post_atts, false, false );
+			$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
+			delete_post_meta( $post_id, 'publish_to_discourse' );
+			$result = $sidebar->publish_topic( array( 'id' => $post_id ) );
+			$this->assertSame( 'pending', $result['publish_response'] );
+			$this->assertEmpty( $result['discourse_permalink'] );
+
+			$route = '/wp-discourse/v1/deployments';
+			wp_set_current_user( 0 );
+			$this->assertSame( 401, rest_do_request( $route )->get_status() );
+			wp_set_current_user( self::factory()->user->create( array( 'role' => 'editor' ) ) );
+			$this->assertSame( 403, rest_do_request( $route )->get_status() );
+			wp_set_current_user( 1 );
+			$pending = rest_do_request( $route )->get_data();
+			$this->assertSame( $post_id, $pending[0]['id'] );
+
+			$request             = new \WP_REST_Request( 'POST', "$route/$post_id" );
+			$request['revision'] = $pending[0]['revision'];
+			$request['url']      = 'https://public.example/news/';
+			$request['html']     = '<img src="' . site_url( '/private.jpg' ) . '">';
+			$this->assertSame( 400, rest_do_request( $request )->get_status() );
+			wp_set_current_user( 0 );
+			$this->assertSame( 401, rest_do_request( $request )->get_status() );
+			wp_set_current_user( 1 );
+
+			$request['html'] = '<p>Rendered</p><img src="https://public.example/image.abc.jpg">';
+			foreach ( array( 'http://public.example/', '//public.example/' ) as $url ) {
+				$request['url'] = $url;
+				$this->assertSame( 400, rest_do_request( $request )->get_status() );
+			}
+			$request['url']      = 'https://public.example/news/';
+			$request['revision'] = '';
+			$this->assertWPError( $this->publish->publish_deployment( $request ) );
+			$this->assertSame( $pending, rest_do_request( $route )->get_data() );
+
+			$request['revision'] = $pending[0]['revision'];
+			$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+			$this->assertSame( 409, rest_do_request( $request )->get_status() );
+
+			$request['revision'] = rest_do_request( $route )->get_data()[0]['revision'];
+			$body                = $this->mock_remote_post_success( 'post_create', 'POST' );
+			add_filter(
+				'pre_http_request',
+				function ( $response, $args ) use ( $request ) {
+					$payload = json_decode( $args['body'], true );
+					$this->assertSame( $request['url'], $payload['embed_url'] );
+					$this->assertStringContainsString( $request['html'], $payload['raw'] );
+					$this->assertStringContainsString( $request['url'], $payload['raw'] );
+					$this->assertSame( 1, (int) $payload['category'] );
+					return $response;
+				},
+				11,
+				2
+			);
+
+			$this->assertSame( 200, rest_do_request( $request )->get_status() );
+			$this->assertSame( $body->topic_id, (int) get_post_meta( $post_id, 'discourse_topic_id', true ) );
+			$this->assertEmpty( rest_do_request( $route )->get_data() );
+			$this->assertSame( 409, rest_do_request( $request )->get_status() );
+		} finally {
+			$wp_rest_server = $original_server;
+			wp_set_current_user( $original_user );
+		}
+	}
+
+	/**
+	 * Linking an existing topic in the classic editor must not overwrite its first post.
+	 */
+	public function test_headless_link_cancels_pending_creation() {
+		require_once WPDISCOURSE_PATH . 'admin/meta-box.php';
+		$this->publish->setup_options( self::$plugin_options + array( 'headless-publishing' => 1 ) );
 		$post_id = wp_insert_post( self::$post_atts, false, false );
-		$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
-		delete_post_meta( $post_id, 'publish_to_discourse' );
-		$result = $sidebar->publish_topic( array( 'id' => $post_id ) );
-		$this->assertSame( 'pending', $result['publish_response'] );
-		$this->assertEmpty( $result['discourse_permalink'] );
-
-		$route = '/wp-discourse/v1/deployments';
-		wp_set_current_user( 0 );
-		$this->assertSame( 401, rest_do_request( $route )->get_status() );
-		wp_set_current_user( 1 );
-		$pending = rest_do_request( $route )->get_data();
-		$this->assertSame( $post_id, $pending[0]['id'] );
-
-		$request             = new \WP_REST_Request( 'POST', "$route/$post_id" );
-		$request['revision'] = $pending[0]['revision'];
-		$request['url']      = 'https://public.example/news/';
-		$request['html']     = '<img src="' . site_url( '/private.jpg' ) . '">';
-		$this->assertSame( 400, rest_do_request( $request )->get_status() );
-		wp_set_current_user( 0 );
-		$this->assertSame( 401, rest_do_request( $request )->get_status() );
-		wp_set_current_user( 1 );
-
 		$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
-		$request['html'] = '<p>Rendered</p><img src="https://public.example/image.abc.jpg">';
-		$this->assertSame( 409, rest_do_request( $request )->get_status() );
+		$this->assertNotEmpty( $this->publish->pending_deployments() );
 
-		$request['revision'] = rest_do_request( $route )->get_data()[0]['revision'];
-		$body                = $this->mock_remote_post_success( 'post_create', 'POST' );
-		add_filter(
-			'pre_http_request',
-			function ( $response, $args ) use ( $request ) {
-				$payload = json_decode( $args['body'], true );
-				$this->assertSame( $request['url'], $payload['embed_url'] );
-				$this->assertStringContainsString( $request['html'], $payload['raw'] );
-				$this->assertStringContainsString( $request['url'], $payload['raw'] );
-				$this->assertSame( 1, (int) $payload['category'] );
-				return $response;
-			},
-			11,
-			2
+		$box = \Mockery::mock( \WPDiscourse\Admin\MetaBox::class )->makePartial()->shouldAllowMockingProtectedMethods();
+		$box->shouldReceive( 'get_options' )->andReturn( self::$plugin_options );
+		$box->shouldReceive( 'get_discourse_categories' )->andReturn( array() );
+		$box->shouldReceive( 'get_discourse_topic' )->andReturn(
+			json_decode( '{"id":42,"slug":"existing","archetype":"regular","posts_count":1,"category_id":1,"post_stream":{"stream":[23]}}' )
 		);
+		$box->setup_options();
+		$domain = get_option( 'wpdc_discourse_domain' );
+		$user   = get_current_user_id();
+		$form   = $_POST; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Preserve the test environment.
+		try {
+			wp_set_current_user( 1 );
+			update_option( 'wpdc_discourse_domain', wp_parse_url( self::$discourse_url, PHP_URL_HOST ) );
+			$_POST = array(
+				'publish_to_discourse_nonce' => wp_create_nonce( 'publish_to_discourse' ),
+				'link_to_discourse_topic'    => self::$discourse_url . '/t/existing/42',
+			);
+			$box->save_meta_box( $post_id );
+			$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+			$this->assertSame( '23', get_post_meta( $post_id, 'discourse_post_id', true ) );
+			$this->assertEmpty( $this->publish->pending_deployments() );
+		} finally {
+			$_POST = $form;
+			wp_set_current_user( $user );
+			update_option( 'wpdc_discourse_domain', $domain );
+		}
+	}
 
-		$this->assertSame( 200, rest_do_request( $request )->get_status() );
-		$this->assertSame( $body->topic_id, (int) get_post_meta( $post_id, 'discourse_topic_id', true ) );
-		$this->assertEmpty( rest_do_request( $route )->get_data() );
-		$this->assertSame( 409, rest_do_request( $request )->get_status() );
-		$wp_rest_server = $original_server;
-		wp_set_current_user( $original_user );
+	/**
+	 * Quick edits can supersede a pending build without starting a new announcement.
+	 */
+	public function test_headless_quick_edit() {
+		$options                        = self::$plugin_options;
+		$options['auto-publish']        = 1;
+		$options['headless-publishing'] = 1;
+		$this->publish->setup_options( $options );
+		$post_id = wp_insert_post( self::$post_atts, false, false );
+		delete_post_meta( $post_id, 'publish_to_discourse' );
+		$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+		$revision = get_post_meta( $post_id, '_wpdc_deployment', true );
+		$this->assertNotEmpty( $revision );
+
+		$_REQUEST['_inline_edit'] = wp_create_nonce( 'inlineeditnonce' );
+		try {
+			$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+			$this->assertNotSame( $revision, $this->publish->pending_deployments()[0]['revision'] );
+		} finally {
+			unset( $_REQUEST['_inline_edit'] );
+		}
+
+		wp_update_post(
+			array(
+				'ID'            => $post_id,
+				'post_password' => 'protected',
+			)
+		);
+		$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+		$this->assertEmpty( $this->publish->pending_deployments() );
+	}
+
+	/**
+	 * The normal sidebar reports the result immediately.
+	 */
+	public function test_sidebar_without_headless_publishing() {
+		$this->assertSame( 404, rest_do_request( '/wp-discourse/v1/deployments' )->get_status() );
+		$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
+		$data    = array( 'id' => wp_insert_post( self::$post_atts, false, false ) );
+		$this->mock_remote_post_success( 'post_create', 'POST' );
+		$this->assertSame( 'success', $sidebar->publish_topic( $data )['publish_response'] );
+		$this->mock_remote_post(
+			array(
+				'method'   => 'PUT',
+				'response' => $this->build_response( 'forbidden' ),
+			)
+		);
+		$this->assertNotSame( 'success', $sidebar->update_topic( $data )['update_response'] );
 	}
 
 	/**

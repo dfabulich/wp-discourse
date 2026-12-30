@@ -462,6 +462,8 @@ class MetaBox {
 			return new \WP_Error( 'wpdc_response_error', 'Unable to link to Discourse topic.' );
 		}
 
+		delete_post_meta( $post_id, '_wpdc_deployment' );
+		delete_post_meta( $post_id, 'wpdc_publishing_response', 'pending' );
 		update_post_meta( $post_id, 'wpdc_linking_response', 'success' );
 
 		$discourse_post_id        = $topic->post_stream->stream[0];

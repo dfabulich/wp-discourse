@@ -12,6 +12,7 @@ The plugin is not a substitute for Disqus-like commenting systems.
 ### Use Discourse for Comments:
 
 - Automatically creates a forum topic for discussion when a new blog post is published.
+- [Headless publishing](docs/headless-publishing.md) lets a deployment worker confirm the public URL and rendered article before publication.
 - Associates WP author accounts with their respective Discourse accounts. Does not require DiscourseConnect.
 - Replies from the forum discussion can be embedded in the WP blog post. Select which replies to display
 based on post score and commenter "trust level" -- see docs.

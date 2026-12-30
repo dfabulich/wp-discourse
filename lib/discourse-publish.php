@@ -109,22 +109,22 @@ class DiscoursePublish extends DiscourseBase {
 				'callback'            => array( $this, 'publish_deployment' ),
 				'args'                => array(
 					'id'       => array(
-						'type' => 'integer',
+						'type'    => 'integer',
 						'minimum' => 1,
 					),
 					'revision' => array(
-						'type' => 'string',
+						'type'     => 'string',
 						'required' => true,
-						'format' => 'uuid',
+						'format'   => 'uuid',
 					),
 					'url'      => array(
-						'type' => 'string',
+						'type'     => 'string',
 						'required' => true,
-						'format' => 'uri',
+						'format'   => 'uri',
 					),
 					'html'     => array(
-						'type' => 'string',
-						'required' => true,
+						'type'      => 'string',
+						'required'  => true,
 						'minLength' => 1,
 					),
 				),
@@ -136,21 +136,23 @@ class DiscoursePublish extends DiscourseBase {
 	 * Include manual requests even when no content has changed.
 	 */
 	public function pending_deployments() {
-		$posts = get_posts(
+		$post_ids = get_posts(
 			array(
 				'post_type'      => $this->get_allowed_post_types(),
 				'post_status'    => 'publish',
 				'has_password'   => false,
 				'posts_per_page' => -1,
-				'meta_key'       => '_wpdc_deployment',
+				'fields'         => 'ids',
+				'meta_key'       => '_wpdc_deployment', // phpcs:ignore WordPress.DB.SlowDBQuery
 			)
 		);
 
 		$pending = array();
-		foreach ( $posts as $post ) {
+		update_meta_cache( 'post', $post_ids );
+		foreach ( $post_ids as $post_id ) {
 			$pending[] = array(
-				'id'       => $post->ID,
-				'revision' => get_post_meta( $post->ID, '_wpdc_deployment', true ),
+				'id'       => $post_id,
+				'revision' => get_post_meta( $post_id, '_wpdc_deployment', true ),
 			);
 		}
 		return $pending;
@@ -201,10 +203,10 @@ class DiscoursePublish extends DiscourseBase {
 		$post_already_published        = $this->dc_get_post_meta( $post_id, 'discourse_post_id', true );
 		$post_marked_to_be_published   = $this->dc_get_post_meta( $post_id, 'publish_to_discourse', true );
 		$publish_new_post_to_discourse = ( $post_marked_to_be_published || $post_should_be_auto_published ) && ! $post_already_published;
-		$pending_update                = $pending && $post_already_published && ! empty( $this->options['headless-publishing'] );
-		$topic_should_be_updated       = $pending_update || $this->dc_get_post_meta( $post_id, 'update_discourse_topic', true );
+		$topic_should_be_updated       = $this->dc_get_post_meta( $post_id, 'update_discourse_topic', true );
+		$keep_pending                  = $pending && ! empty( $this->options['headless-publishing'] ) && ( $post_already_published || $this->quick_edit() );
 		$force_publish_post            = $this->force_publish_post( $post );
-		$publish_to_discourse          = $publish_new_post_to_discourse || $topic_should_be_updated || $force_publish_post;
+		$publish_to_discourse          = $publish_new_post_to_discourse || $topic_should_be_updated || $force_publish_post || $keep_pending;
 		$publish_to_discourse          = apply_filters( 'wpdc_publish_after_save', $publish_to_discourse, $post_id, $post );
 
 		if ( $publish_to_discourse ) {
@@ -446,7 +448,10 @@ class DiscoursePublish extends DiscourseBase {
 		}
 
 		// Trim to keep the Discourse markdown parser from treating this as code.
-		$baked  = trim( Templates::publish_format_html( $post_id ) );
+		$baked = trim( Templates::publish_format_html( $post_id ) );
+		if ( $url ) {
+			$baked = str_replace( array( '{thumbnail}', '{featuredimage}' ), '', $baked );
+		}
 		$baked  = str_replace( '{excerpt}', $excerpt, $baked );
 		$baked  = str_replace( '{blogurl}', $permalink, $baked );
 		$author = get_the_author_meta( 'display_name', $author_id );
