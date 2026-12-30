@@ -66,6 +66,7 @@ class DiscoursePublish extends DiscourseBase {
 
 		// Registration is conditional to make testing easier.
 		if ( $register_actions ) {
+			add_action( 'rest_api_init', array( $this, 'register_deployment_routes' ) );
 			if ( version_compare( get_bloginfo( 'version' ), '5.6', '>=' ) ) {
 				// On the difference between wp_after_insert_post and save_post see https://make.wordpress.org/core/2020/11/20/new-action-wp_after_insert_post-in-wordpress-5-6/.
 				add_action( 'wp_after_insert_post', array( $this, 'publish_post_after_save' ), 10, 2 );
@@ -79,16 +80,120 @@ class DiscoursePublish extends DiscourseBase {
 	}
 
 	/**
+	 * A trusted deployment worker supplies the public article, never the forum credentials.
+	 */
+	public function register_deployment_routes() {
+		if ( empty( $this->options['headless-publishing'] ) ) {
+			return;
+		}
+
+		register_rest_route(
+			'wp-discourse/v1',
+			'/deployments',
+			array(
+				'methods'             => 'GET',
+				'permission_callback' => function () {
+					return current_user_can( 'manage_options' );
+				},
+				'callback'            => array( $this, 'pending_deployments' ),
+			)
+		);
+		register_rest_route(
+			'wp-discourse/v1',
+			'/deployments/(?P<id>\d+)',
+			array(
+				'methods'             => 'POST',
+				'permission_callback' => function ( $request ) {
+					return current_user_can( 'manage_options' ) && current_user_can( 'edit_post', $request['id'] );
+				},
+				'callback'            => array( $this, 'publish_deployment' ),
+				'args'                => array(
+					'id'       => array(
+						'type' => 'integer',
+						'minimum' => 1,
+					),
+					'revision' => array(
+						'type' => 'string',
+						'required' => true,
+						'format' => 'uuid',
+					),
+					'url'      => array(
+						'type' => 'string',
+						'required' => true,
+						'format' => 'uri',
+					),
+					'html'     => array(
+						'type' => 'string',
+						'required' => true,
+						'minLength' => 1,
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Include manual requests even when no content has changed.
+	 */
+	public function pending_deployments() {
+		$posts = get_posts(
+			array(
+				'post_type'      => $this->get_allowed_post_types(),
+				'post_status'    => 'publish',
+				'has_password'   => false,
+				'posts_per_page' => -1,
+				'meta_key'       => '_wpdc_deployment',
+			)
+		);
+
+		$pending = array();
+		foreach ( $posts as $post ) {
+			$pending[] = array(
+				'id'       => $post->ID,
+				'revision' => get_post_meta( $post->ID, '_wpdc_deployment', true ),
+			);
+		}
+		return $pending;
+	}
+
+	/**
+	 * Publish the deployed representation of an eligible post.
+	 *
+	 * @param \WP_REST_Request $request Deployment confirmation.
+	 */
+	public function publish_deployment( $request ) {
+		$post = get_post( $request['id'] );
+		if ( ! $post || $this->exclude_post( $post->ID, $post ) ) {
+			return new \WP_Error( 'wpdc_ineligible', __( 'This post cannot be published.', 'wp-discourse' ), array( 'status' => 409 ) );
+		}
+
+		$url  = esc_url_raw( $request['url'], array( 'https' ) );
+		$html = trim( wp_kses_post( $request['html'] ) );
+		$host = wp_parse_url( site_url(), PHP_URL_HOST );
+		if ( ! $html || 'https' !== wp_parse_url( $url, PHP_URL_SCHEME ) || ! wp_parse_url( $url, PHP_URL_HOST ) || false !== stripos( $url . $html, '//' . $host ) ) {
+			return new \WP_Error( 'wpdc_invalid_article', __( 'Supply a public HTTPS URL and article without private WordPress URLs.', 'wp-discourse' ), array( 'status' => 400 ) );
+		}
+
+		$result = $this->sync_to_discourse( $post->ID, $post->post_title, $html, $url, $request['revision'] );
+		return is_wp_error( $result ) ? $result : array( 'permalink' => get_post_meta( $post->ID, 'discourse_permalink', true ) );
+	}
+
+	/**
 	 * Determines if a post should be published to Discourse after it is saved on WordPress.
 	 *
 	 * @param int      $post_id The id of the post that has been saved.
 	 * @param \WP_Post $post The Post object.
 	 *
-	 * @return null
+	 * @return string Publication status or error message for manual requests.
 	 */
 	public function publish_post_after_save( $post_id, $post ) {
+		if ( get_post_meta( $post_id, '_wpdc_deployment', true ) ) {
+			delete_post_meta( $post_id, '_wpdc_deployment' );
+			delete_post_meta( $post_id, 'wpdc_publishing_response', 'pending' );
+		}
+
 		if ( $this->exclude_post( $post_id, $post ) ) {
-			return null;
+			return __( 'This post is not eligible for publication to Discourse.', 'wp-discourse' );
 		}
 
 		$post_should_be_auto_published = $this->auto_publish( $post_id );
@@ -103,9 +208,14 @@ class DiscoursePublish extends DiscourseBase {
 		if ( $publish_to_discourse ) {
 			// Clear existing publishing errors.
 			delete_post_meta( $post_id, 'wpdc_publishing_error' );
-			$this->sync_to_discourse( $post_id, $post->post_title, $post->post_content );
+			$result = $this->sync_to_discourse( $post_id, $post->post_title, $post->post_content );
+			if ( is_wp_error( $result ) ) {
+				$error = get_post_meta( $post_id, 'wpdc_publishing_error', true );
+				return $error ? $error : $result->get_error_message();
+			}
+			return $result;
 		}
-		return null;
+		return __( 'This post is not eligible for publication to Discourse.', 'wp-discourse' );
 	}
 
 	/**
@@ -124,6 +234,7 @@ class DiscoursePublish extends DiscourseBase {
 		$publish_status_not_set = 'publish' !== get_post_status( $post_id );
 		$publish_private        = apply_filters( 'wpdc_publish_private_post', false, $post_id );
 		return wp_is_post_revision( $post_id )
+			|| ( ! empty( $this->options['headless-publishing'] ) && ( $publish_status_not_set || $post->post_password ) )
 			|| ( $publish_status_not_set && ! $publish_private )
 			|| $plugin_unconfigured
 			|| empty( $post->post_title )
@@ -223,14 +334,39 @@ class DiscoursePublish extends DiscourseBase {
 	 * @param int    $post_id The post id.
 	 * @param string $title The title.
 	 * @param string $raw The raw content of the post.
+	 * @param string $url Public article URL for deployed HTML.
+	 * @param string $revision Pending deployment token.
 	 */
-	public function sync_to_discourse( $post_id, $title, $raw ) {
+	public function sync_to_discourse( $post_id, $title, $raw, $url = '', $revision = '' ) {
 		global $wpdb;
+
+		if ( ! empty( $this->options['headless-publishing'] ) && ! $url ) {
+			update_post_meta( $post_id, '_wpdc_deployment', wp_generate_uuid4() );
+			update_post_meta( $post_id, 'wpdc_publishing_response', 'pending' );
+			return 'pending';
+		}
 
 		// this avoids a double sync, just 1 is allowed to go through at a time.
 		$got_lock = $wpdb->get_row( "SELECT GET_LOCK('discourse_sync_lock', 0) got_it" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		if ( 1 === intval( $got_lock->got_it ) ) {
-			$this->sync_to_discourse_work( $post_id, $title, $raw );
+		if ( 1 !== intval( $got_lock->got_it ) ) {
+			return new \WP_Error( 'wpdc_busy', __( 'Another publication is in progress.', 'wp-discourse' ), array( 'status' => 503 ) );
+		}
+
+		try {
+			// Claim only this request. A later edit or a repeated callback must not publish.
+			if ( $url && ( ! wp_is_uuid( $revision ) || ! delete_post_meta( $post_id, '_wpdc_deployment', $revision ) ) ) {
+				return new \WP_Error( 'wpdc_stale', __( 'This deployment request is no longer pending.', 'wp-discourse' ), array( 'status' => 409 ) );
+			}
+
+			$result = $this->sync_to_discourse_work( $post_id, $title, $raw, $url );
+			if ( $url && is_wp_error( $result ) ) {
+				update_post_meta( $post_id, 'wpdc_publishing_response', 'error' );
+				if ( ! get_post_meta( $post_id, 'wpdc_publishing_error', true ) ) {
+					update_post_meta( $post_id, 'wpdc_publishing_error', $result->get_error_message() );
+				}
+			}
+			return is_wp_error( $result ) ? $result : 'success';
+		} finally {
 			$wpdb->get_results( "SELECT RELEASE_LOCK('discourse_sync_lock')" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		}
 	}
@@ -253,10 +389,11 @@ class DiscoursePublish extends DiscourseBase {
 	 * @param int    $post_id The post id.
 	 * @param string $title The post title.
 	 * @param string $raw The content of the post.
+	 * @param string $url Public article URL for deployed HTML.
 	 *
 	 * @return null
 	 */
-	protected function sync_to_discourse_work( $post_id, $title, $raw ) {
+	protected function sync_to_discourse_work( $post_id, $title, $raw, $url = '' ) {
 		$options                     = $this->options;
 		$discourse_id                = $this->dc_get_post_meta( $post_id, 'discourse_post_id', true );
 		$post                        = get_post( $post_id );
@@ -264,7 +401,7 @@ class DiscoursePublish extends DiscourseBase {
 		$use_full_post               = ! empty( $options['full-post-content'] );
 		$use_multisite_configuration = is_multisite() && ! empty( $options['multisite-configuration-enabled'] );
 		$add_featured_link           = ! empty( $options['add-featured-link'] );
-		$permalink                   = get_permalink( $post_id );
+		$permalink                   = $url ? $url : get_permalink( $post_id );
 		$title                       = $this->sanitize_title( $title );
 		$title                       = apply_filters( 'wpdc_publish_format_title', $title, $post_id );
 
@@ -274,7 +411,9 @@ class DiscoursePublish extends DiscourseBase {
 			'wp_post_id'   => $post_id,
 		);
 
-		if ( $use_full_post ) {
+		if ( $url ) {
+			$excerpt = $raw;
+		} elseif ( $use_full_post ) {
 			$blocks = parse_blocks( $raw );
 			$parsed = '';
 			foreach ( $blocks as $block ) {
@@ -310,11 +449,11 @@ class DiscoursePublish extends DiscourseBase {
 		$baked  = str_replace( '{blogurl}', $permalink, $baked );
 		$author = get_the_author_meta( 'display_name', $author_id );
 		$baked  = str_replace( '{author}', $author, $baked );
-		$thumb  = wp_get_attachment_image_src( get_post_thumbnail_id( $post_id ), 'thumbnail' );
+		$thumb  = $url ? false : wp_get_attachment_image_src( get_post_thumbnail_id( $post_id ), 'thumbnail' );
 		if ( ! empty( $thumb ) ) {
 			$baked = str_replace( '{thumbnail}', '![image](' . $thumb['0'] . ')', $baked );
 		}
-		$featured = wp_get_attachment_image_src( get_post_thumbnail_id( $post_id ), 'full' );
+		$featured = $url ? false : wp_get_attachment_image_src( get_post_thumbnail_id( $post_id ), 'full' );
 		if ( ! empty( $featured ) ) {
 			$baked = str_replace( '{featuredimage}', '![image](' . $featured['0'] . ')', $baked );
 		}

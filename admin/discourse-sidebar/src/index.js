@@ -22,6 +22,11 @@ const iconEl = el( 'img', {
 	class: 'wpdc-logo',
 } );
 
+const pendingMessage = __(
+	'Waiting for public deployment. Reload after deployment to see the result.',
+	'wp-discourse'
+);
+
 const buttonClass =
 	'components-button is-button is-default is-primary is-large wpdc-button';
 const activeButtonClass =
@@ -925,6 +930,8 @@ class DiscourseSidebar extends Component {
 		if ( meta.discourse_permalink ) {
 			postState.discoursePermalink = meta.discourse_permalink;
 		}
+		postState.statusMessage =
+			'pending' === meta.wpdc_publishing_response ? pendingMessage : null;
 		if ( meta.wpdc_publishing_error ) {
 			postState.publishingError = meta.wpdc_publishing_error;
 		}
@@ -949,7 +956,7 @@ class DiscourseSidebar extends Component {
 			publishToDiscourse = true;
 		} else {
 			publishToDiscourse =
-				1 === parseInt( meta.wpdc_publish_to_discourse, 10 );
+				1 === parseInt( meta.publish_to_discourse, 10 );
 		}
 
 		return publishToDiscourse;
@@ -1188,13 +1195,18 @@ class DiscourseSidebar extends Component {
 			},
 		} ).then(
 			( data ) => {
-				const success = 'success' === data.publish_response;
+				const response = data.publish_response;
+				const success = 'success' === response;
+				const pending = 'pending' === response;
 				this.setState( {
 					busyPublishing: false,
 					published: success,
-					publishingError: success ? null : data.publish_response,
-					publishingMethod: ( data.publish_response =
-						'Unprocessable Entity' ? 'link_post' : 'publish_post' ),
+					statusMessage: pending ? pendingMessage : null,
+					publishingError: success || pending ? null : response,
+					publishingMethod:
+						response === 'Unprocessable Entity'
+							? 'link_post'
+							: 'publish_post',
 					discoursePermalink: data.discourse_permalink,
 				} );
 				return null;
@@ -1232,7 +1244,8 @@ class DiscourseSidebar extends Component {
 		} ).then(
 			( data ) => {
 				const response = data.update_response,
-					success = 'success' === response;
+					success = 'success' === response,
+					pending = 'pending' === response;
 				let message;
 				if ( success ) {
 					message = __(
@@ -1242,8 +1255,8 @@ class DiscourseSidebar extends Component {
 				}
 				this.setState( {
 					busyUpdating: false,
-					statusMessage: message,
-					publishingError: success ? null : data.update_response,
+					statusMessage: pending ? pendingMessage : message,
+					publishingError: success || pending ? null : response,
 				} );
 				return null;
 			},

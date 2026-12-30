@@ -63,6 +63,10 @@ class AdminNotice {
 				$discourse_publishing_response = get_post_meta( $post_id, 'wpdc_publishing_response', true );
 				if ( ! empty( $discourse_publishing_response ) ) {
 
+					if ( 'pending' === $discourse_publishing_response ) {
+						echo '<div class="notice notice-info"><p>' . esc_html__( 'Waiting for public deployment before publishing to Discourse.', 'wp-discourse' ) . '</p></div>';
+					}
+
 					if ( 'error' === $discourse_publishing_response ) {
 						$error_message = __( '<div class="notice notice-error is-dismissible"><p>There has been an error publishing this post to Discourse.</p></div>', 'wp-discourse' );
 

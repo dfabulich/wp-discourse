@@ -55,6 +55,104 @@ class DiscoursePublishTest extends UnitTest {
 	}
 
 	/**
+	 * Exercise the worker contract from manual publication through a replay.
+	 */
+	public function test_headless_deployment() {
+		global $wp_rest_server;
+
+		$this->publish->setup_options( self::$plugin_options + array( 'headless-publishing' => 1 ) );
+		$original_server = $wp_rest_server;
+		$original_user   = get_current_user_id();
+		$wp_rest_server  = null;
+		rest_get_server();
+		$this->publish->register_deployment_routes();
+		$post_id = wp_insert_post( self::$post_atts, false, false );
+		$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
+		delete_post_meta( $post_id, 'publish_to_discourse' );
+		$result = $sidebar->publish_topic( array( 'id' => $post_id ) );
+		$this->assertSame( 'pending', $result['publish_response'] );
+		$this->assertEmpty( $result['discourse_permalink'] );
+
+		$route = '/wp-discourse/v1/deployments';
+		wp_set_current_user( 0 );
+		$this->assertSame( 401, rest_do_request( $route )->get_status() );
+		wp_set_current_user( 1 );
+		$pending = rest_do_request( $route )->get_data();
+		$this->assertSame( $post_id, $pending[0]['id'] );
+
+		$request             = new \WP_REST_Request( 'POST', "$route/$post_id" );
+		$request['revision'] = $pending[0]['revision'];
+		$request['url']      = 'https://public.example/news/';
+		$request['html']     = '<img src="' . site_url( '/private.jpg' ) . '">';
+		$this->assertSame( 400, rest_do_request( $request )->get_status() );
+		wp_set_current_user( 0 );
+		$this->assertSame( 401, rest_do_request( $request )->get_status() );
+		wp_set_current_user( 1 );
+
+		$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+		$request['html'] = '<p>Rendered</p><img src="https://public.example/image.abc.jpg">';
+		$this->assertSame( 409, rest_do_request( $request )->get_status() );
+
+		$request['revision'] = rest_do_request( $route )->get_data()[0]['revision'];
+		$body                = $this->mock_remote_post_success( 'post_create', 'POST' );
+		add_filter(
+			'pre_http_request',
+			function ( $response, $args ) use ( $request ) {
+				$payload = json_decode( $args['body'], true );
+				$this->assertSame( $request['url'], $payload['embed_url'] );
+				$this->assertStringContainsString( $request['html'], $payload['raw'] );
+				$this->assertStringContainsString( $request['url'], $payload['raw'] );
+				$this->assertSame( 1, (int) $payload['category'] );
+				return $response;
+			},
+			11,
+			2
+		);
+
+		$this->assertSame( 200, rest_do_request( $request )->get_status() );
+		$this->assertSame( $body->topic_id, (int) get_post_meta( $post_id, 'discourse_topic_id', true ) );
+		$this->assertEmpty( rest_do_request( $route )->get_data() );
+		$this->assertSame( 409, rest_do_request( $request )->get_status() );
+		$wp_rest_server = $original_server;
+		wp_set_current_user( $original_user );
+	}
+
+	/**
+	 * Scheduled posts wait for WordPress publication and failed sends require a fresh request.
+	 */
+	public function test_headless_scheduled_publication() {
+		$this->publish->setup_options( self::$plugin_options + array( 'headless-publishing' => 1 ) );
+		$atts                = self::$post_atts;
+		$atts['post_status'] = 'future';
+		$atts['post_date']   = gmdate( 'Y-m-d H:i:s', time() + DAY_IN_SECONDS );
+		$post_id             = wp_insert_post( $atts, false, false );
+		$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
+		$result  = $sidebar->publish_topic( array( 'id' => $post_id ) );
+		$this->assertNotSame( 'success', $result['publish_response'] );
+		$this->assertEmpty( $this->publish->pending_deployments() );
+
+		$callback = array( $this->publish, 'publish_post_after_save' );
+		add_action( 'wp_after_insert_post', $callback, 10, 2 );
+		wp_publish_post( $post_id );
+		remove_action( 'wp_after_insert_post', $callback );
+
+		$request         = $this->publish->pending_deployments()[0];
+		$request['url']  = 'https://public.example/scheduled/';
+		$request['html'] = '<p>Scheduled news</p>';
+		$this->assertSame( $post_id, $request['id'] );
+		$this->mock_remote_post(
+			array(
+				'method'   => 'POST',
+				'response' => $this->build_response( 'unprocessable', 'embed' ),
+			)
+		);
+		$this->assertWPError( $this->publish->publish_deployment( $request ) );
+		$this->assertSame( 'error', get_post_meta( $post_id, 'wpdc_publishing_response', true ) );
+		$this->assertEmpty( $this->publish->pending_deployments() );
+		$this->assertEmpty( get_post_meta( $post_id, 'discourse_topic_id', true ) );
+	}
+
+	/**
 	 * Sync_to_discourse handles new posts correctly.
 	 */
 	public function test_sync_to_discourse_when_creating() {

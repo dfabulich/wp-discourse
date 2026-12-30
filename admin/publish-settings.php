@@ -145,6 +145,17 @@ class PublishSettings {
 		);
 
 		add_settings_field(
+			'discourse_headless_publishing',
+			__( 'Headless publishing', 'wp-discourse' ),
+			array(
+				$this,
+				'headless_checkbox',
+			),
+			'discourse_publish',
+			'discourse_publishing_settings_section'
+		);
+
+		add_settings_field(
 			'discourse_custom_excerpt_length',
 			__( 'Custom Excerpt Length', 'wp-discourse' ),
 			array(
@@ -400,6 +411,18 @@ class PublishSettings {
 		will be reset to 'unchecked' after a single request.",
 				'wp-discourse'
 			)
+		);
+	}
+
+	/**
+	 * Configure publishing after deployment.
+	 */
+	public function headless_checkbox() {
+		$this->form_helper->checkbox_input(
+			'headless-publishing',
+			'discourse_publish',
+			__( 'Wait for public deployment before publishing to Discourse.', 'wp-discourse' ),
+			__( 'Requires a deployment worker to submit the public URL and rendered article through the REST API. This replaces the full post or excerpt setting.', 'wp-discourse' )
 		);
 	}
 

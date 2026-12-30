@@ -446,6 +446,7 @@ class DiscourseSidebar {
 		delete_post_meta( $post_id, 'publish_post_category' );
 		delete_post_meta( $post_id, 'update_discourse_topic' );
 		delete_post_meta( $post_id, 'wpdc_sync_post_comments' );
+		delete_post_meta( $post_id, '_wpdc_deployment' );
 		delete_post_meta( $post_id, 'wpdc_publishing_response' );
 		delete_post_meta( $post_id, 'wpdc_publishing_error' );
 		delete_post_meta( $post_id, 'wpdc_deleted_topic' );
@@ -479,12 +480,9 @@ class DiscourseSidebar {
 		}
 		update_post_meta( $post_id, 'update_discourse_topic', 1 );
 
-		$this->discourse_publish->publish_post_after_save( $post_id, $post );
+		$response = $this->discourse_publish->publish_post_after_save( $post_id, $post );
 
 		delete_post_meta( $post_id, 'update_discourse_topic' );
-
-		$publishing_error = get_post_meta( $post_id, 'wpdc_publishing_error', true );
-		$response         = $publishing_error ? $publishing_error : 'success';
 
 		return array(
 			'update_response' => $response,
@@ -513,11 +511,9 @@ class DiscourseSidebar {
 
 		update_post_meta( $post_id, 'publish_to_discourse', 1 );
 
-		$this->discourse_publish->publish_post_after_save( $post_id, $post );
+		$response = $this->discourse_publish->publish_post_after_save( $post_id, $post );
 
-		$publishing_error = get_post_meta( $post_id, 'wpdc_publishing_error', true );
-		$response         = $publishing_error ? $publishing_error : 'success';
-		$permalink        = get_post_meta( $post_id, 'discourse_permalink', true );
+		$permalink = get_post_meta( $post_id, 'discourse_permalink', true );
 
 		return array(
 			'publish_response'    => $response,
@@ -566,6 +562,8 @@ class DiscourseSidebar {
 			return new \WP_Error( 'wpdc_response_error', 'Unable to link to Discourse topic.' );
 		}
 
+		delete_post_meta( $post_id, '_wpdc_deployment' );
+		delete_post_meta( $post_id, 'wpdc_publishing_response', 'pending' );
 		update_post_meta( $post_id, 'wpdc_linking_response', 'success' );
 
 		$discourse_post_id        = intval( $topic->post_stream->stream[0] );
