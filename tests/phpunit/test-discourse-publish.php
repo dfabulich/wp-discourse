@@ -118,6 +118,28 @@ class DiscoursePublishTest extends UnitTest {
 	}
 
 	/**
+	 * Editing a linked article supersedes the build but preserves the requested update.
+	 */
+	public function test_headless_update_after_edit() {
+		$this->publish->setup_options( self::$plugin_options + array( 'headless-publishing' => 1 ) );
+		$post_id = wp_insert_post( self::$post_atts, false, false );
+		update_post_meta( $post_id, 'discourse_post_id', 23 );
+		$sidebar = new \WPDiscourse\Admin\DiscourseSidebar( $this->publish );
+		$result  = $sidebar->update_topic( array( 'id' => $post_id ) );
+		$this->assertSame( 'pending', $result['update_response'] );
+		$previous = $this->publish->pending_deployments()[0];
+
+		$this->publish->publish_post_after_save( $post_id, get_post( $post_id ) );
+		$request = $this->publish->pending_deployments()[0];
+		$this->assertNotSame( $previous['revision'], $request['revision'] );
+		$request['url']  = 'https://public.example/updated/';
+		$request['html'] = '<p>Updated news</p>';
+		$this->mock_remote_post_success( 'post_update', 'PUT' );
+		$this->assertNotWPError( $this->publish->publish_deployment( $request ) );
+		$this->assertEmpty( $this->publish->pending_deployments() );
+	}
+
+	/**
 	 * Scheduled posts wait for WordPress publication and failed sends require a fresh request.
 	 */
 	public function test_headless_scheduled_publication() {

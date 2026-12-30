@@ -187,7 +187,8 @@ class DiscoursePublish extends DiscourseBase {
 	 * @return string Publication status or error message for manual requests.
 	 */
 	public function publish_post_after_save( $post_id, $post ) {
-		if ( get_post_meta( $post_id, '_wpdc_deployment', true ) ) {
+		$pending = get_post_meta( $post_id, '_wpdc_deployment', true );
+		if ( $pending ) {
 			delete_post_meta( $post_id, '_wpdc_deployment' );
 			delete_post_meta( $post_id, 'wpdc_publishing_response', 'pending' );
 		}
@@ -200,7 +201,8 @@ class DiscoursePublish extends DiscourseBase {
 		$post_already_published        = $this->dc_get_post_meta( $post_id, 'discourse_post_id', true );
 		$post_marked_to_be_published   = $this->dc_get_post_meta( $post_id, 'publish_to_discourse', true );
 		$publish_new_post_to_discourse = ( $post_marked_to_be_published || $post_should_be_auto_published ) && ! $post_already_published;
-		$topic_should_be_updated       = $this->dc_get_post_meta( $post_id, 'update_discourse_topic', true );
+		$pending_update                = $pending && $post_already_published && ! empty( $this->options['headless-publishing'] );
+		$topic_should_be_updated       = $pending_update || $this->dc_get_post_meta( $post_id, 'update_discourse_topic', true );
 		$force_publish_post            = $this->force_publish_post( $post );
 		$publish_to_discourse          = $publish_new_post_to_discourse || $topic_should_be_updated || $force_publish_post;
 		$publish_to_discourse          = apply_filters( 'wpdc_publish_after_save', $publish_to_discourse, $post_id, $post );

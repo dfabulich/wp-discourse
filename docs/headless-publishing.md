@@ -6,7 +6,7 @@ Editors use the existing category and publishing controls. Scheduled posts wait 
 
 ## Worker contract
 
-Use authenticated WordPress REST requests over HTTPS. The worker needs `manage_options` and permission to edit the post. Keep its credentials on the server. It needs no Discourse key.
+Use authenticated WordPress REST requests over HTTPS or dispatch the same routes locally with `rest_do_request()` as an authorized WordPress user. For local calls omit the `/wp-json` prefix. The worker needs `manage_options` and permission to edit the post. Keep its credentials on the server. It needs no Discourse key.
 
 1. Poll `GET /wp-json/wp-discourse/v1/deployments` **before exporting content**, including on cycles with no site changes. The response is an array of pending requests, for example `[{"id":42,"revision":"3e26c086-08ae-42f7-8ffa-a69ad09fb579"}]`. The opaque revision identifies a request, not a WordPress revision ID.
 2. Carry that revision through the build. Confirm that this exact article and its assets are publicly accessible in the active release. Reuse an already live article only if it matches the current source. Never pair an older build with a freshly fetched token. Send nothing for failed, preview or superseded builds.
